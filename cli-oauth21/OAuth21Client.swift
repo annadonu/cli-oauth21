@@ -5,6 +5,7 @@
 //
 import Foundation
 import CryptoKit
+
 // MARK: - OAuth 2.1 Client
 public class OAuth21Client: ObservableObject {
     private let baseURL = "http://localhost:3000"
@@ -363,6 +364,60 @@ public class OAuth21Client: ObservableObject {
         logout()
         clientId = nil
         UserDefaults.standard.removeObject(forKey: "oauth_client_id")
+    }
+    
+    // MARK: - Token Refresh (ЗАДАЧА 1) - ЭТОТ МЕТОД ТЕПЕРЬ ВНУТРИ КЛАССА!
+    public func refreshAccessToken() async throws -> [String: Any] {
+        guard let refreshToken = KeychainHelper.shared.load(for: "refresh_token") else {
+            throw OAuthError.notAuthenticated
+        }
+        
+        // Используем переменные класса напрямую
+        guard let clientId = clientId ?? UserDefaults.standard.string(forKey: "oauth_client_id") else {
+            throw OAuthError.clientNotRegistered
+        }
+        
+        guard let url = URL(string: "\(baseURL)/oauth/token") else {
+            throw OAuthError.invalidURL
+        }
+        
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        
+        let body: [String: Any] = [
+            "grant_type": "refresh_token",
+            "refresh_token": refreshToken,
+            "client_id": clientId
+        ]
+        
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw OAuthError.serverError("Invalid response")
+        }
+        
+        if httpResponse.statusCode == 200 {
+            guard let tokens = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw OAuthError.invalidResponse
+            }
+            
+            // Сохраняем новые токены
+            if let newAccessToken = tokens["access_token"] as? String {
+                KeychainHelper.shared.save(newAccessToken, for: "access_token")
+            }
+            if let newRefreshToken = tokens["refresh_token"] as? String {
+                KeychainHelper.shared.save(newRefreshToken, for: "refresh_token")
+            }
+            
+            return tokens
+        } else {
+            // Если refresh_token не работает - разлогиниваем
+            logout()
+            throw OAuthError.serverError("Refresh token expired")
+        }
     }
 }
 
